@@ -1,8 +1,68 @@
 const qs = require('querystring');
 const crypto = require('crypto');
 const fs = require('fs');
-const request = require('requestretry');
 const packageJson = require('./package.json')
+
+// Network error codes worth another attempt (same list as requestretry's NetworkError strategy)
+const RETRIABLE_NETWORK_ERROR_CODES = ['ECONNRESET', 'ENOTFOUND', 'ESOCKETTIMEDOUT', 'ETIMEDOUT', 'ECONNREFUSED', 'EHOSTUNREACH', 'EPIPE', 'EAI_AGAIN', 'EBUSY'];
+
+/**
+ * Default retry strategy (same as requestretry's HTTPOrNetworkError): retry on network errors,
+ * 429 Too Many Requests or 5xx responses, never on other 4xx
+ * @param {Error|null} err - network error, if the request did not get a response
+ * @param {Object|null} response - { statusCode, statusMessage, headers, body, attempts }
+ * @return {boolean} true if the request should be attempted again
+ */
+function retryOnHTTPOrNetworkError(err, response) {
+  if (err) {
+    return RETRIABLE_NETWORK_ERROR_CODES.includes(err.code);
+  }
+  return response.statusCode === 429 || (response.statusCode >= 500 && response.statusCode < 600);
+}
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// fetch rejects with a TypeError wrapping the socket error (or a TimeoutError on abort):
+// unwrap it so callers keep seeing the NodeJS error codes (ECONNREFUSED, ETIMEDOUT...)
+function toNetworkError(err) {
+  if (err.name === 'TimeoutError') {
+    const timeoutError = new Error('ETIMEDOUT');
+    timeoutError.code = 'ETIMEDOUT';
+    return timeoutError;
+  }
+  return err.cause && err.cause.code ? err.cause : err;
+}
+
+function requestOnce({url, headers, timeout}) {
+  return fetch(url, {headers, signal: timeout ? AbortSignal.timeout(timeout) : undefined})
+    .then(res => res.arrayBuffer().then(body => ({
+      statusCode: res.status,
+      statusMessage: res.statusText,
+      headers: Object.fromEntries(res.headers),
+      body: Buffer.from(body),
+    })))
+    .catch(err => Promise.reject(toNetworkError(err)));
+}
+
+function requestWithRetry(options, attempts = 1) {
+  return requestOnce(options)
+    .then(response => ({err: null, response}), err => ({err, response: null}))
+    .then(({err, response}) => {
+      if (err) {
+        err.attempts = attempts;
+      } else {
+        response.attempts = attempts;
+      }
+      // same (err, response, body, options) signature as requestretry, sync or async
+      return Promise.resolve(options.retryStrategy(err, response, response ? response.body : undefined, options))
+        .then(mustRetry => {
+          if (mustRetry && attempts < options.maxAttempts) {
+            return delay(options.retryDelay).then(() => requestWithRetry(options, attempts + 1));
+          }
+          return err ? Promise.reject(err) : response;
+        });
+    });
+}
 
 /*
  * Image-Charts URL builder
@@ -566,22 +626,23 @@ ImageCharts.prototype.toURL = function () {
 /**
  * Do a request to Image-Charts API with current configuration and yield a promise of a NodeJS buffer
  * @param {Object} options - override default retry behavior
+ * @param {number} [options.maxAttempts=3] - total number of attempts
+ * @param {number} [options.retryDelay=2000] - delay (in millisecond) between two attempts
+ * @param {Function} [options.retryStrategy] - (err, response, body, options) => boolean|Promise<boolean>, retries on 5xx or network errors by default
  * @return {Promise<Buffer>} binary image represented as a NodeJS Buffer wrapped inside a promise
  */
 ImageCharts.prototype.toBuffer = function (options) {
   const _options = Object.assign({}, {
-    // request retry
     maxAttempts: 3,   // retry 3 times
     retryDelay: 2000,  // wait 2s before trying again
-    retryStrategy: request.RetryStrategies.HTTPOrNetworkError // retry on 5xx or network errors
+    retryStrategy: retryOnHTTPOrNetworkError // retry on 5xx or network errors
   }, options || {}, {
     timeout: this._timeout,
     url: this.toURL(),
     headers: { 'User-Agent': this._userAgent || (`javascript-image-charts/${packageJson.version}` + (this._query.icac ? ' ' + `(${this._query.icac})` : '')) },
-    encoding: null, // make response body to Buffer.
   });
 
-  return request(_options).then(res => {
+  return requestWithRetry(_options).then(res => {
     if(res.statusCode >= 200 && res.statusCode < 300){
         res.body._response = res;
         res.body._request = _options;

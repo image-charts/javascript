@@ -1,3 +1,25 @@
+/**
+ * Image-Charts API response attached to the buffer (`buffer._response`) and to errors (`err._response`) of toBuffer()
+ */
+export interface ImageChartsResponse {
+    statusCode: number;
+    statusMessage: string;
+    /** response headers, lower-cased names */
+    headers: Record<string, string>;
+    body: Buffer;
+    /** number of attempts made */
+    attempts: number;
+}
+
+export interface ToBufferOptions {
+    /** total number of attempts (default: 3) */
+    maxAttempts?: number;
+    /** delay in millisecond between two attempts (default: 2000) */
+    retryDelay?: number;
+    /** return true to attempt again (default: retry on network errors, 429 and 5xx, never on other 4xx) */
+    retryStrategy?: (err: (Error & { code?: string, attempts: number }) | null, response: ImageChartsResponse | null, body: Buffer | undefined, options: ToBufferOptions) => boolean | Promise<boolean>;
+}
+
 export default class ImageCharts {
     constructor(options?: {
         timeout?: number;
@@ -6,6 +28,7 @@ export default class ImageCharts {
         protocol?: string;
         port?: number;
         pathname?: string;
+        userAgent?: string;
     })
 
     
@@ -453,9 +476,15 @@ export default class ImageCharts {
 
     /**
      * Do a request to Image-Charts API with current configuration and yield a promise of a NodeJS buffer
+     * @param options - override default retry behavior
      * @return binary image represented as a NodeJS Buffer wrapped inside a promise
      */
-    toBuffer(): Promise<Buffer>;
+    toBuffer(options?: ToBufferOptions): Promise<Buffer & { _response: ImageChartsResponse }>;
+
+    /**
+     * Do a request to Image-Charts API with current configuration and writes the content inside a file
+     */
+    toFile(file: string): Promise<void>;
 
     /**
      * Do a request to Image-Charts API with current configuration and yield a promise of a base64 encoded data URI

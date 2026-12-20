@@ -17,6 +17,8 @@ Embed them everywhere in emails, pdf reports, chat bots...!
 
 ### Getting started
 
+> Since version 7.0.0, requires NodeJS >= 18 (the library uses the native `fetch` and has no runtime dependency). Coming from 6.x? Read the [changelog](./CHANGELOG.md) first: `toBuffer()` options and `_response` changed.
+
 #### 1. Install Image-Charts [npm](https://www.npmjs.com/package/image-charts) Package
 
 ```bash
@@ -236,6 +238,35 @@ const chart_url = ImageCharts()
 console.log(chart_url); // <Buffer 89 50 4e 47 0d 0a 1a 0a 00 00 00 ...
 
 ```
+
+##### Options
+
+> `toBuffer([ Object options ])` retries failed requests. Default options are listed below.
+
+```javascript
+options = {
+    /*
+     * Total number of attempts
+     */
+    maxAttempts: 3,
+
+    /*
+     * Delay (in millisecond) between two attempts
+     */
+    retryDelay: 2000,
+
+    /*
+     * (err, response, body, options) => boolean | Promise<boolean>, return true to attempt again.
+     * Default: retry on network errors (ECONNRESET, ETIMEDOUT, ECONNREFUSED...), 429 and 5xx responses, never on other 4xx.
+     */
+    retryStrategy: undefined
+}
+```
+
+The resolved buffer exposes the API response as `buffer._response`, a rejected error exposes it as `err._response`
+(network errors have none): `{ statusCode, statusMessage, headers, body, attempts }`, `headers` names being lower-cased.
+A rejected error also carries `err.code` (`x-ic-error-code` header, or the network error code such as `ETIMEDOUT`)
+and `err.statusCode`.
 
 - _[Back to Getting started](#getting-started)_
 - _[Back to ToC](#table-of-contents)_
